@@ -390,6 +390,11 @@ export class McpHandler {
   // among themselves, as they are in MCP.
   private readonly registrations: Map<string, Registration> = new Map();
 
+  // Every tool that exists, switched off or not, and the handle of each one that is on:
+  // `settings.disabledTools` decides which of them `registrations` holds.
+  private readonly toolCatalog: Map<string, ToolSpec> = new Map();
+  private readonly enabledTools: Map<string, { remove: () => void }> = new Map();
+
   // The sessionless leg, serving protocol revision 2026-07-28. `legacy: "reject"` keeps
   // it strictly sessionless: every request is answered on its own, with no session id
   // and no cross-request state. `handleRequest` routes `initialize`-based traffic to the
@@ -970,12 +975,52 @@ export class McpHandler {
     };
     // Checked here rather than only in the public methods, since the host's own tools
     // come through here too: `register` would otherwise replace a registration silently.
-    const key = `tool:${spec.name}`;
-    this.assertUnregistered(key, `MCP tool "${name}"`);
+    if (this.toolCatalog.has(name)) {
+      throw new Error(`Cannot register MCP tool "${name}" — one with this name is already registered.`);
+    }
+    this.toolCatalog.set(name, spec);
     // Sessionless clients learn about the change through a `subscriptions/listen` stream;
     // sessionful sessions are live server instances, so the tool is registered on each of
     // them, which is what emits `notifications/tools/list_changed` on their stream.
-    return this.register(key, this.toolRegistration(spec));
+    this.syncTool(spec);
+    return {
+      remove: () => {
+        if (this.toolCatalog.get(name) !== spec) return;
+        this.toolCatalog.delete(name);
+        this.enabledTools.get(name)?.remove();
+        this.enabledTools.delete(name);
+      },
+    };
+  }
+
+  private isToolDisabled(name: string): boolean {
+    return (this.settings.disabledTools ?? []).includes(name);
+  }
+
+  /** Register or withdraw one tool to match the setting. */
+  private syncTool(spec: ToolSpec): void {
+    const enabled = this.enabledTools.get(spec.name);
+    if (this.isToolDisabled(spec.name)) {
+      enabled?.remove();
+      this.enabledTools.delete(spec.name);
+    } else if (!enabled) {
+      this.enabledTools.set(spec.name, this.register(`tool:${spec.name}`, this.toolRegistration(spec)));
+    }
+  }
+
+  /** Called by the settings tab after `disabledTools` changes; connected clients learn
+   *  of it through the usual list-changed notifications. */
+  public applyDisabledTools(): void {
+    for (const spec of this.toolCatalog.values()) this.syncTool(spec);
+  }
+
+  /** Every tool the settings tab can offer a toggle for, in registration order. */
+  public listTools(): Array<{ name: string; description: string; enabled: boolean }> {
+    return [...this.toolCatalog.values()].map((spec) => ({
+      name: spec.name,
+      description: spec.description ?? "",
+      enabled: !this.isToolDisabled(spec.name),
+    }));
   }
 
   /**
@@ -1910,6 +1955,10 @@ export class McpHandler {
             continue;
           }
           try {
+            // Switching a write tool off must not leave its operation reachable here.
+            if (this.isToolDisabled(`vault_${o.op}`)) {
+              throw new Error(`${o.op} is not available: vault_${o.op} is disabled in the plugin's settings.`);
+            }
             if (o.op === "patch") {
               if (!o.instruction) throw new Error("patch needs instruction");
               const { version, warnings } = await this.patchNote(o.path, o.instruction);

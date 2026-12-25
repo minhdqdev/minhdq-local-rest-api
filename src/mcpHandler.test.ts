@@ -305,6 +305,40 @@ describe("McpHandler", () => {
     expect(result.ttlMs).toBe(0);
   });
 
+  // ---- disabled tools ------------------------------------------------------
+
+  test("a disabled tool is listed but not registered, and toggles back", () => {
+    const settings = { ...DEFAULT_SETTINGS, disabledTools: ["vault_copy"] };
+    registerTool.mockClear();
+    const toggled = new McpHandler(ops, settings);
+    const registered = () => {
+      registerTool.mockClear();
+      buildServer(toggled);
+      return registerTool.mock.calls.map((c: unknown[]) => c[0]);
+    };
+    expect(registered()).not.toContain("vault_copy");
+    expect(registered()).toContain("vault_read");
+    expect(toggled.listTools().find((t) => t.name === "vault_copy")?.enabled).toBe(false);
+
+    settings.disabledTools = ["vault_read"];
+    toggled.applyDisabledTools();
+    expect(registered()).toContain("vault_copy");
+    expect(registered()).not.toContain("vault_read");
+  });
+
+  test("vault_batch refuses an operation whose tool is disabled", async () => {
+    Object.assign(DEFAULT_SETTINGS, { disabledTools: ["vault_append"] });
+    try {
+      const result = await getToolCallback("vault_batch")({
+        operations: [{ op: "append", path: "a.md", content: "x" }],
+      });
+      expect(parseText(result).results[0].error).toMatch(/vault_append is disabled/);
+      expect(ops.appendFileContent).not.toHaveBeenCalled();
+    } finally {
+      delete (DEFAULT_SETTINGS as { disabledTools?: string[] }).disabledTools;
+    }
+  });
+
   // ---- tool registration --------------------------------------------------
 
   test("registers all 32 tools (the two signed-URL tools are there because that setting is on by default)", () => {

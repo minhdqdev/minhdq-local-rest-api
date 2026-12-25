@@ -89,6 +89,9 @@ export interface LocalRestApiSettings {
    */
   stateReadTimeoutMs?: number;
 
+  /** Names of MCP tools switched off in the settings; absent means all are on. */
+  disabledTools?: string[];
+
   /**
    * Whether the API may read or write files inside Obsidian's configuration
    * directory (`app.vault.configDir`, normally `.obsidian`). Off by default and

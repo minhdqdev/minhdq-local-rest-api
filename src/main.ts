@@ -213,6 +213,9 @@ export default class LocalRestApi extends Plugin {
   }
 }
 
+/** Settings keys of the per-tool toggles are this followed by the tool name. */
+const TOOL_KEY_PREFIX = "tool:";
+
 class LocalRestApiSettingTab extends PluginSettingTab {
   plugin: LocalRestApi;
 
@@ -694,6 +697,12 @@ class LocalRestApiSettingTab extends PluginSettingTab {
           },
           {
             type: "page",
+            name: "MCP tools",
+            desc: "Choose which tools MCP clients can see and call.",
+            items: this.getToolSettingDefinitions(),
+          },
+          {
+            type: "page",
             name: "Certificates",
             desc: "Regenerate certificates and edit certificate hostnames, key material, and the API key.",
             displayValue: certificateDisplayValue,
@@ -884,6 +893,18 @@ class LocalRestApiSettingTab extends PluginSettingTab {
     ];
   }
 
+  private getToolSettingDefinitions(): SettingDefinitionItem[] {
+    const tools = this.plugin.requestHandler.mcpHandler.listTools();
+    return tools
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((tool) => ({
+        name: tool.name,
+        // The first sentence says what it is for; the rest is for the model.
+        desc: tool.description.trim().split(/(?<=\.)\s/)[0],
+        control: { type: "toggle", key: `${TOOL_KEY_PREFIX}${tool.name}` },
+      }));
+  }
+
   private getCertificateSettingDefinitions(): SettingDefinitionItem[] {
     return [
       {
@@ -940,6 +961,9 @@ class LocalRestApiSettingTab extends PluginSettingTab {
   }
 
   getControlValue(key: string): unknown {
+    if (key.startsWith(TOOL_KEY_PREFIX)) {
+      return !(this.plugin.settings.disabledTools ?? []).includes(key.slice(TOOL_KEY_PREFIX.length));
+    }
     switch (key) {
       case "enableInsecureServer":
         return this.plugin.settings.enableInsecureServer;
@@ -986,6 +1010,15 @@ class LocalRestApiSettingTab extends PluginSettingTab {
   }
 
   async setControlValue(key: string, value: unknown): Promise<void> {
+    if (key.startsWith(TOOL_KEY_PREFIX)) {
+      const name = key.slice(TOOL_KEY_PREFIX.length);
+      const disabled = (this.plugin.settings.disabledTools ?? []).filter((n) => n !== name);
+      if (!value) disabled.push(name);
+      this.plugin.settings.disabledTools = disabled.length ? disabled : undefined;
+      await this.plugin.saveSettings();
+      this.plugin.requestHandler.mcpHandler.applyDisabledTools();
+      return;
+    }
     switch (key) {
       case "enableInsecureServer":
         this.plugin.settings.enableInsecureServer = value as boolean;

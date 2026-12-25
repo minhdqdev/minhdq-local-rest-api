@@ -501,6 +501,8 @@ And for writing:
 - `diagram_edit` — add, update and delete nodes and edges by id, all or nothing, with a required `ifMatch`. drawio edits leave everything they do not touch byte for byte; nothing is laid out automatically.
 - `tag_list` takes `prefix`, `query` (ignoring case and diacritics), `minCount` and `limit`, and sorts by usage.
 
+Any MCP tool can be switched off under **Settings → MCP tools**. A disabled tool is not listed to clients, and `vault_batch` refuses the matching operation.
+
 All of these honour excluded paths and the configuration-directory guard. They are MCP-only; there is no REST route for them.
 
 **Search log.** Each simple search is appended to `search-log.jsonl` in the plugin's folder (query, filters, hit count, top three notes), to show which searches come back empty or weak. The file sits in the configuration directory, out of reach of API clients; turn it off under Settings → Log searches.
