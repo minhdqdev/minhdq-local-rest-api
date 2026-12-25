@@ -308,3 +308,26 @@ describe("replaceInFile", () => {
     expect(contents.get("c.canvas")).toBe(dangling);
   });
 });
+
+describe("diagram files", () => {
+  const content = '{"nodes":[{"id":"a","type":"text","text":"A","x":0,"y":0,"width":10,"height":10}],"edges":[]}';
+
+  test("readDiagram and editDiagramFile round-trip by id, writing nothing on failure", async () => {
+    const { ops, contents } = setup([{ path: "c.canvas", content }]);
+    const read = await ops.readDiagram("c.canvas");
+    expect(read.pages[0].nodes).toEqual([{ id: "a", label: "A" }]);
+    await expect(
+      ops.editDiagramFile("c.canvas", [{ op: "update", id: "a", label: "B" }, { op: "delete", id: "zz" }]),
+    ).rejects.toThrow(/operation 2/);
+    expect(contents.get("c.canvas")).toBe(content);
+    const edited = await ops.editDiagramFile("c.canvas", [{ op: "update", id: "a", label: "B" }]);
+    expect((await ops.readDiagram("c.canvas")).version).toBe(edited.version);
+    expect((await ops.readDiagram("c.canvas")).pages[0].nodes[0].label).toBe("B");
+  });
+
+  test("only diagrams, and not excluded ones", async () => {
+    const { ops } = setup([{ path: "a.md", content: "x" }, { path: "Private/c.canvas", content }]);
+    await expect(ops.readDiagram("a.md")).rejects.toThrow(/not a \.canvas/);
+    await expect(ops.readDiagram("Private/c.canvas")).rejects.toThrow();
+  });
+});

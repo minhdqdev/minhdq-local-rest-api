@@ -494,9 +494,11 @@ Three for finding the right note cheaply:
 And for writing:
 
 - `vault_write` takes an optional `frontmatter` object, written as YAML before the body, so callers never hand-write quoting.
-- `vault_batch` — up to 50 `write` / `append` / `patch` operations in one call, in order, each with its own `ifMatch`; stops at the first failure unless `stopOnError: false`, and reports each operation's version or error. Not a transaction.
+- `vault_batch` — up to 50 `write` / `append` / `replace` / `patch` operations in one call, in order, each with its own `ifMatch`; stops at the first failure unless `stopOnError: false`, and reports each operation's version or error. Not a transaction.
 - `vault_replace` — replace an exact piece of text in any text file (drawio, canvas, code, a note) without rewriting it; `oldText` must be unique unless `replaceAll`, and `ifMatch` is required.
 - `vault_replace`, `vault_write`, `vault_append` (and the last two inside `vault_batch`) refuse a write that would newly break a file: canvas JSON, ids, edge ends and node geometry; drawio XML, ids and `source`/`target`/`parent`; YAML in `.md` frontmatter and `.base`. A file that was already broken stays editable and gets a warning, as do overlapping canvas nodes.
+- `diagram_read` — a `.canvas` or `.drawio` file as nodes and edges (id, label, group, source, target; positions on request) instead of raw JSON or XML.
+- `diagram_edit` — add, update and delete nodes and edges by id, all or nothing, with a required `ifMatch`. drawio edits leave everything they do not touch byte for byte; nothing is laid out automatically.
 - `tag_list` takes `prefix`, `query` (ignoring case and diacritics), `minCount` and `limit`, and sorts by usage.
 
 All of these honour excluded paths and the configuration-directory guard. They are MCP-only; there is no REST route for them.

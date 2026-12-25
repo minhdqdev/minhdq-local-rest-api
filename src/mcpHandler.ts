@@ -4,6 +4,7 @@ import {
   createMcpHandler,
   isLegacyRequest,
 } from "@modelcontextprotocol/server";
+import type { DiagramOperation } from "./diagram";
 import type {
   CacheHint,
   CallToolResult,
@@ -803,6 +804,26 @@ export class McpHandler {
       this.vaultPath(path), content, this.preconditions(ifMatch, ifNoneMatch), (found) => (warnings = found),
     );
     return { version, ...(warnings.length ? { warnings } : {}) };
+  }
+
+  /** vault_replace and vault_batch's replace op. */
+  private async replaceNote({
+    path, oldText, newText, replaceAll, ifMatch,
+  }: { path: string; oldText: string; newText: string; replaceAll?: boolean; ifMatch?: string }): Promise<WriteResult & { replacements: number }> {
+    assertTextWrite(path, newText);
+    const preconditions = this.requiredVersion(ifMatch);
+    const { warnings, ...result } = await this.ops.replaceInFile(this.vaultPath(path), oldText, newText, {
+      replaceAll,
+      preconditions,
+    });
+    return { ...result, ...(warnings.length ? { warnings } : {}) };
+  }
+
+  /** For edits that only make sense against what the caller has read. */
+  private requiredVersion(ifMatch: string | undefined): WritePreconditions {
+    // '*' would only say the file exists, which guards against nothing here.
+    if (!ifMatch || ifMatch.trim() === "*") throw new Error("ifMatch must be the version token from reading the file.");
+    return this.preconditions(ifMatch);
   }
 
   /** vault_patch and vault_batch's patch op. */
@@ -1779,12 +1800,54 @@ export class McpHandler {
       },
       { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       async ({ path, oldText, newText, replaceAll, ifMatch }: { path: string; oldText: string; newText: string; replaceAll?: boolean; ifMatch: string }) => {
-        assertTextWrite(path, newText);
-        // '*' would only say the file exists, which guards against nothing here.
-        if (!ifMatch || ifMatch.trim() === "*") throw new Error("ifMatch must be the version token from reading the file.");
-        const { warnings, ...result } = await this.ops.replaceInFile(this.vaultPath(path), oldText, newText, {
-          replaceAll,
-          preconditions: this.preconditions(ifMatch),
+        return this.text({ message: "OK", ...(await this.replaceNote({ path, oldText, newText, replaceAll, ifMatch })) });
+      },
+    );
+
+    this.tool(
+      "diagram_read",
+      dedent`Read a .canvas or .drawio file as an outline instead of raw JSON or XML: per page, nodes (id, label, group) and edges (id, source, target, label), without styles. Use it to see what a diagram says and to get the ids diagram_edit takes. geometry adds each node's x, y, width and height (in drawio, relative to its group); ask for it before adding or moving nodes. Returns the version to pass as diagram_edit's ifMatch.`,
+      {
+        path: z.string().describe(VAULT_PATH_DESCRIPTION),
+        geometry: z.boolean().optional().describe("Include node positions and sizes (default false)"),
+      },
+      READ_ONLY_ANNOTATIONS,
+      async ({ path, geometry }: { path: string; geometry?: boolean }) =>
+        this.text(await this.ops.readDiagram(this.normalizedFilePath(path), { geometry })),
+    );
+
+    this.tool(
+      "diagram_edit",
+      dedent`Change a .canvas or .drawio file by node and edge id, without loading its JSON or XML. Operations apply in order and all or nothing. 'update' (id, plus any of label, source, target, group, x, y, width, height); 'delete' (id; a node's edges go with it); 'add' a node (x and y required, label, group, like) or an edge (source, target, label, like). like names an existing node or edge whose style and size to copy -- use it so additions match; nothing is laid out for you, so read with geometry and choose free space. A label is plain text, newlines allowed; setting one replaces any rich formatting it had. group is drawio only (canvas groups are whatever box the node sits in), and x and y are then relative to the group. Compressed drawio pages cannot be edited. ifMatch is required. ${STRUCTURE_CHECK}`,
+      {
+        path: z.string().describe(VAULT_PATH_DESCRIPTION),
+        ifMatch: z.string().describe("The version from diagram_read, vault_read or a previous write. The call fails if the file has changed since."),
+        page: z.string().optional().describe("drawio: page id or name, needed when the file has more than one"),
+        operations: z
+          .array(
+            z.object({
+              op: z.enum(["add", "update", "delete"]),
+              id: z.string().optional().describe("update/delete: which node or edge; add: optional, generated if left out"),
+              kind: z.enum(["node", "edge"]).optional().describe("add: defaults to node, or edge when source or target is given"),
+              label: z.string().optional(),
+              source: z.string().optional().describe("Edge start: a node id"),
+              target: z.string().optional().describe("Edge end: a node id"),
+              group: z.string().optional().describe("drawio: id of the containing node"),
+              x: z.number().optional(),
+              y: z.number().optional(),
+              width: z.number().positive().optional(),
+              height: z.number().positive().optional(),
+              like: z.string().optional().describe("add: copy this node's or edge's style and size"),
+            }),
+          )
+          .min(1)
+          .max(100),
+      },
+      { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      async ({ path, ifMatch, page, operations }: { path: string; ifMatch: string; page?: string; operations: DiagramOperation[] }) => {
+        const { warnings, ...result } = await this.ops.editDiagramFile(this.vaultPath(path), operations, {
+          page,
+          preconditions: this.requiredVersion(ifMatch),
         });
         return this.text({ message: "OK", ...result, ...(warnings.length ? { warnings } : {}) });
       },
@@ -1793,15 +1856,18 @@ export class McpHandler {
     this.tool(
       "vault_batch",
       dedent`
-        Several writes in one call, applied in order: op 'write' (path, content, optional frontmatter object, ifMatch, ifNoneMatch -- as vault_write), 'append' (path, content, ifMatch, ifNoneMatch -- as vault_append), or 'patch' (path plus instruction: the same fields vault_patch takes -- targetType, target, operation, scope, content, value, ifMatch, createTargetIfMissing...). Each operation keeps its own preconditions. Not a transaction: operations before a failure stay applied. By default the batch stops at the first failure and reports the rest as skipped; stopOnError false runs them all. Returns one result per operation with its new version or its error. Typical use: an ingest -- write the source note, patch each related note, append the log line.
+        Several writes in one call, applied in order: op 'write' (path, content, optional frontmatter object, ifMatch, ifNoneMatch -- as vault_write), 'append' (path, content, ifMatch, ifNoneMatch -- as vault_append), 'replace' (path, oldText, newText, replaceAll, ifMatch -- as vault_replace; a replace on a file an earlier operation of this batch wrote may leave ifMatch out, and then applies to what that operation left), or 'patch' (path plus instruction: the same fields vault_patch takes -- targetType, target, operation, scope, content, value, ifMatch, createTargetIfMissing...). Each operation keeps its own preconditions. Not a transaction: operations before a failure stay applied. By default the batch stops at the first failure and reports the rest as skipped; stopOnError false runs them all. Returns one result per operation with its new version or its error. Typical use: an ingest -- write the source note, patch each related note, append the log line.
       `,
       {
         operations: z
           .array(
             z.object({
-              op: z.enum(["write", "append", "patch"]),
+              op: z.enum(["write", "append", "replace", "patch"]),
               path: z.string().describe(VAULT_PATH_DESCRIPTION),
               content: z.string().optional().describe("write/append: the text"),
+              oldText: z.string().optional().describe("replace: the exact text to replace"),
+              newText: z.string().optional().describe("replace: the text to put in its place"),
+              replaceAll: z.boolean().optional().describe("replace: every occurrence"),
               frontmatter: z.record(z.unknown()).optional().describe("write: frontmatter as a JSON object"),
               ifMatch: IF_MATCH_FIELD,
               ifNoneMatch: IF_NONE_MATCH_FIELD,
@@ -1821,9 +1887,12 @@ export class McpHandler {
         stopOnError = true,
       }: {
         operations: Array<{
-          op: "write" | "append" | "patch";
+          op: "write" | "append" | "replace" | "patch";
           path: string;
           content?: string;
+          oldText?: string;
+          newText?: string;
+          replaceAll?: boolean;
           frontmatter?: Record<string, unknown>;
           ifMatch?: string;
           ifNoneMatch?: "*";
@@ -1833,6 +1902,8 @@ export class McpHandler {
       }) => {
         const results: Array<Record<string, unknown>> = [];
         let failed = false;
+        // What this batch last left in each file, for a replace that follows.
+        const written = new Map<string, string>();
         for (const [index, o] of operations.entries()) {
           if (failed && stopOnError) {
             results.push({ index, op: o.op, path: o.path, status: "skipped" });
@@ -1842,14 +1913,24 @@ export class McpHandler {
             if (o.op === "patch") {
               if (!o.instruction) throw new Error("patch needs instruction");
               const { version, warnings } = await this.patchNote(o.path, o.instruction);
+              written.set(o.path, version);
               results.push({ index, op: o.op, path: o.path, status: "ok", version, ...(warnings.length ? { warnings } : {}) });
+            } else if (o.op === "replace") {
+              const { oldText, newText, replaceAll } = o;
+              if (!oldText || newText === undefined) throw new Error("replace needs oldText and newText");
+              const result = await this.replaceNote({
+                path: o.path, oldText, newText, replaceAll, ifMatch: o.ifMatch ?? written.get(o.path),
+              });
+              written.set(o.path, result.version);
+              results.push({ index, op: o.op, path: o.path, status: "ok", ...result });
             } else {
               if (o.content === undefined) throw new Error(`${o.op} needs content`);
               const args = { path: o.path, content: o.content, ifMatch: o.ifMatch, ifNoneMatch: o.ifNoneMatch };
-              const written = o.op === "write"
+              const result = o.op === "write"
                 ? await this.writeNote({ ...args, frontmatter: o.frontmatter })
                 : await this.appendNote(args);
-              results.push({ index, op: o.op, path: o.path, status: "ok", ...written });
+              written.set(o.path, result.version);
+              results.push({ index, op: o.op, path: o.path, status: "ok", ...result });
             }
           } catch (error) {
             failed = true;

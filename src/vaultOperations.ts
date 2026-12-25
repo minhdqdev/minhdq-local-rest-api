@@ -11,6 +11,14 @@ import { VaultSearch, searchableText } from "./fts/vaultSearch";
 import { DIAGRAM_EXTENSIONS } from "./fts/diagramText";
 import { findMatches } from "./fts/matches";
 import { foldText } from "./fts/text";
+import {
+  diagramFormat,
+  editDiagram,
+  outlineDiagram,
+  type DiagramOperation,
+  type OperationResult,
+  type OutlinePage,
+} from "./diagram";
 import { judgeWrite, listIssues, validateText } from "./validate";
 import { parse as parseYaml } from "yaml";
 import { LOCAL_REST_API_PLUGIN_ID } from "./publicApi";
@@ -1502,6 +1510,56 @@ export class VaultOperations {
     });
   }
 
+  /** A file's text, decoded strictly: a lossy decode would corrupt, on the way back,
+   *  every byte it could not read. */
+  private async readUtf8(filePath: string): Promise<string> {
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        await this.app.vault.adapter.readBinary(filePath),
+      );
+    } catch (error) {
+      if (error instanceof TypeError) throw new Error(`${filePath} is not a UTF-8 text file.`);
+      throw error;
+    }
+  }
+
+  /** A canvas or drawio file as nodes and edges, with the version to edit it under. */
+  async readDiagram(
+    filePath: string,
+    { geometry }: { geometry?: boolean } = {},
+  ): Promise<{ version: string; pages: OutlinePage[] }> {
+    this.assertContained(filePath);
+    const format = diagramFormat(filePath);
+    if (!(this.app.vault.getAbstractFileByPath(filePath) instanceof TFile)) {
+      throw new FileNotFoundError(`File not found: ${filePath}`);
+    }
+    const content = await this.readUtf8(filePath);
+    return { version: versionOf(content), pages: outlineDiagram(format, content, { geometry }) };
+  }
+
+  /** Apply id-addressed operations to a diagram: all of them, or nothing is written. */
+  async editDiagramFile(
+    filePath: string,
+    operations: DiagramOperation[],
+    { page, preconditions }: { page?: string; preconditions?: WritePreconditions } = {},
+  ): Promise<{ version: string; results: OperationResult[]; warnings: string[] }> {
+    this.assertContained(filePath);
+    const format = diagramFormat(filePath);
+    return this.withPathLocks([filePath], async () => {
+      await this.enforcePreconditions(filePath, preconditions);
+      const file = this.app.vault.getAbstractFileByPath(filePath);
+      if (!(file instanceof TFile)) throw new FileNotFoundError(`File not found: ${filePath}`);
+      const content = await this.readUtf8(filePath);
+      const { content: updated, results } = editDiagram(format, content, operations, { page });
+      const { errors, warnings } = judgeWrite(filePath, content, updated);
+      if (errors.length) {
+        throw new Error(`Not written: ${filePath} would be left broken -- ${listIssues(errors)}.`);
+      }
+      await this.app.vault.modify(file, updated);
+      return { version: versionOf(updated), results, warnings };
+    });
+  }
+
   /**
    * Replace an exact piece of a text file's content, for edits to files that have no
    * structure to patch (drawio, canvas, code) or a change smaller than a block.
@@ -1522,16 +1580,7 @@ export class VaultOperations {
       await this.enforcePreconditions(filePath, preconditions);
       const file = this.app.vault.getAbstractFileByPath(filePath);
       if (!(file instanceof TFile)) throw new FileNotFoundError(`File not found: ${filePath}`);
-      let content: string;
-      try {
-        // Decoded strictly: a lossy decode would corrupt every byte it could not read.
-        content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-          await this.app.vault.adapter.readBinary(filePath),
-        );
-      } catch (error) {
-        if (error instanceof TypeError) throw new Error(`${filePath} is not a UTF-8 text file.`);
-        throw error;
-      }
+      const content = await this.readUtf8(filePath);
       const parts = content.split(oldText);
       const replacements = parts.length - 1;
       if (replacements === 0) {

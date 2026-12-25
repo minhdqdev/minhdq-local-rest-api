@@ -307,8 +307,8 @@ describe("McpHandler", () => {
 
   // ---- tool registration --------------------------------------------------
 
-  test("registers all 30 tools (the two signed-URL tools are there because that setting is on by default)", () => {
-    expect(registerTool).toHaveBeenCalledTimes(30);
+  test("registers all 32 tools (the two signed-URL tools are there because that setting is on by default)", () => {
+    expect(registerTool).toHaveBeenCalledTimes(32);
     const names = registerTool.mock.calls.map((c: unknown[]) => c[0]);
     expect(names).toEqual(
       expect.arrayContaining([
@@ -326,6 +326,8 @@ describe("McpHandler", () => {
         "search_related",
         "vault_batch",
         "vault_replace",
+        "diagram_read",
+        "diagram_edit",
         "vault_read",
         "vault_read_binary",
         "vault_write",
@@ -359,6 +361,7 @@ describe("McpHandler", () => {
         "recent_changes",
         "vault_read",
         "vault_read_binary",
+        "diagram_read",
         "vault_get_document_map",
         "active_file_get_path",
         "search_query",
@@ -751,6 +754,26 @@ describe("McpHandler", () => {
     ).rejects.toThrow(/not both/);
   });
 
+  test("vault_batch replace chains versions within a file and still requires one up front", async () => {
+    const replaceInFile = jest
+      .fn()
+      .mockResolvedValueOnce({ version: "bbbbbb", replacements: 1, warnings: [] })
+      .mockResolvedValueOnce({ version: "cccccc", replacements: 1, warnings: [] });
+    Object.assign(ops, { replaceInFile });
+    const result = await getToolCallback("vault_batch")({
+      operations: [
+        { op: "replace", path: "a.drawio", oldText: "x", newText: "y", ifMatch: "aaaaaa" },
+        { op: "replace", path: "a.drawio", oldText: "p", newText: "q" },
+        { op: "replace", path: "b.drawio", oldText: "p", newText: "q" },
+      ],
+    });
+    const parsed = parseText(result);
+    expect(parsed.ok).toBe(2);
+    expect(parsed.results[2]).toMatchObject({ status: "error", error: expect.stringMatching(/ifMatch/) });
+    expect(replaceInFile.mock.calls[1][3]).toEqual({ replaceAll: undefined, preconditions: { ifMatch: [{ opaque: "bbbbbb", weak: false }] } });
+    expect(replaceInFile).toHaveBeenCalledTimes(2);
+  });
+
   test("vault_batch runs operations in order and stops at the first failure", async () => {
     ops.writeFileContent.mockResolvedValueOnce("v1");
     ops.patchFileSectionMdp2.mockRejectedValueOnce(new Error("target not found"));
@@ -946,12 +969,12 @@ describe("McpHandler", () => {
       build(UNSIGNED);
       expect(registeredNames()).not.toContain("vault_get_download_url");
       expect(registeredNames()).not.toContain("vault_get_upload_url");
-      expect(registerTool).toHaveBeenCalledTimes(28);
+      expect(registerTool).toHaveBeenCalledTimes(30);
       build();
       expect(registeredNames()).toEqual(
         expect.arrayContaining(["vault_get_download_url", "vault_get_upload_url"]),
       );
-      expect(registerTool).toHaveBeenCalledTimes(30);
+      expect(registerTool).toHaveBeenCalledTimes(32);
     });
 
     test("setSignedUrlsEnabled adds and removes the tools without rebuilding the handler", () => {
@@ -2553,8 +2576,8 @@ describe("McpHandler", () => {
 
       const first = await send(1);
       const second = await send(2);
-      expect(first.body.result.tools).toHaveLength(30);
-      expect(second.body.result.tools).toHaveLength(30);
+      expect(first.body.result.tools).toHaveLength(32);
+      expect(second.body.result.tools).toHaveLength(32);
       expect(first.headers["mcp-session-id"]).toBeUndefined();
       expect(second.headers["mcp-session-id"]).toBeUndefined();
     });
@@ -2716,7 +2739,7 @@ describe("McpHandler", () => {
         .send(sessionlessRequest(1, "tools/list"))
         .expect(200);
 
-      expect(res.body.result.tools).toHaveLength(30);
+      expect(res.body.result.tools).toHaveLength(32);
       expect(res.headers["mcp-session-id"]).toBeUndefined();
     });
 
@@ -2844,7 +2867,7 @@ describe("McpHandler", () => {
         .expect(200);
 
       const message = sseResult(res.text);
-      expect(message.result.tools).toHaveLength(30);
+      expect(message.result.tools).toHaveLength(32);
       const vaultList = (message.result.tools as { name: string; inputSchema: unknown }[]).find(
         (t) => t.name === "vault_list",
       );

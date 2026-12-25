@@ -9,6 +9,11 @@ export interface XmlElement {
   children: XmlElement[];
   /** Character data directly inside this element. */
   text: string;
+  /** Offsets into the source: the "<", just past the opening tag, and just past the
+   *  whole element. For editing a file without rewriting what does not change. */
+  start: number;
+  openEnd: number;
+  end: number;
 }
 
 const NAME = "[A-Za-z_:\\u0080-\\uFFFF][\\w.:\\-\\u0080-\\uFFFF]*";
@@ -29,7 +34,7 @@ export function parseXml(source: string): XmlElement {
     "y",
   );
   const attribute = new RegExp(`(${NAME})\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "g");
-  const top: XmlElement = { name: "", attributes: new Map(), children: [], text: "" };
+  const top: XmlElement = { name: "", attributes: new Map(), children: [], text: "", start: 0, openEnd: 0, end: 0 };
   const stack = [top];
   let at = 0;
   const fail = (problem: string): never => {
@@ -46,7 +51,10 @@ export function parseXml(source: string): XmlElement {
     const parent = stack[stack.length - 1];
     if (opening !== undefined) {
       if (stack.length === 1 && top.children.length) fail("more than one root element");
-      const element: XmlElement = { name: opening, attributes: new Map(), children: [], text: "" };
+      const element: XmlElement = {
+        name: opening, attributes: new Map(), children: [], text: "",
+        start: at, openEnd: token.lastIndex, end: token.lastIndex,
+      };
       for (const [, name, double, single] of attributes.matchAll(attribute)) {
         if (element.attributes.has(name)) fail(`attribute "${name}" repeated`);
         characters(double ?? single);
@@ -56,6 +64,7 @@ export function parseXml(source: string): XmlElement {
       if (!selfClosing) stack.push(element);
     } else if (closing !== undefined) {
       if (stack.length === 1 || parent.name !== closing) fail(`unexpected </${closing}>`);
+      parent.end = token.lastIndex;
       stack.pop();
     } else if (text !== undefined) {
       characters(text);
