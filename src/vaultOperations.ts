@@ -7,9 +7,11 @@ import {
   MarkdownRenderer,
   TFile,
 } from "obsidian";
-import { VaultSearch } from "./fts/vaultSearch";
+import { VaultSearch, searchableText } from "./fts/vaultSearch";
+import { DIAGRAM_EXTENSIONS } from "./fts/diagramText";
 import { findMatches } from "./fts/matches";
 import { foldText } from "./fts/text";
+import { judgeWrite, listIssues, validateText } from "./validate";
 import { parse as parseYaml } from "yaml";
 import { LOCAL_REST_API_PLUGIN_ID } from "./publicApi";
 import path from "path";
@@ -146,7 +148,7 @@ export class VaultOperations {
 
   constructor(readonly app: App, readonly settings: LocalRestApiSettings) {
     this.vaultSearch = new VaultSearch(app, {
-      readableFiles: () => this.readableMarkdownFiles(),
+      readableFiles: () => this.searchableFiles(),
       key: () =>
         JSON.stringify([this.settings.excludedPaths ?? [], this.settings.enableConfigDirAccess ?? false]),
     });
@@ -243,8 +245,18 @@ export class VaultOperations {
    *  matcher is built once per call so the whole index costs one on-disk lookup
    *  per directory, not per file. */
   private readableMarkdownFiles(): TFile[] {
+    return this.readableOf(this.app.vault.getMarkdownFiles());
+  }
+
+  /** What full-text search covers: the notes, plus canvas and drawio diagrams. */
+  private searchableFiles(): TFile[] {
+    const diagrams = this.app.vault.getFiles().filter((file) => DIAGRAM_EXTENSIONS.has(file.extension));
+    return this.readableOf([...this.app.vault.getMarkdownFiles(), ...diagrams]);
+  }
+
+  private readableOf(candidates: TFile[]): TFile[] {
     const excluded = excludedPathMatcher(this.settings.excludedPaths);
-    const files = this.app.vault.getMarkdownFiles().filter((file) => !excluded(file.path));
+    const files = candidates.filter((file) => !excluded(file.path));
     if (this.settings.enableConfigDirAccess) return files;
     const inConfigDir = configDirMatcher(
       this.app.vault.configDir,
@@ -1160,10 +1172,28 @@ export class VaultOperations {
    * Create or overwrite a file. Returns the version token of what was written,
    * for the caller to hand back as the new `ETag`.
    */
+  /** Refuse a write that would structurally break a file (see {@link judgeWrite}),
+   *  and return what is only worth mentioning. `before` is read only when the new
+   *  text has a problem to compare against it. */
+  private async checkStructure(filePath: string, after: string): Promise<string[]> {
+    const alone = validateText(filePath, after);
+    if (alone.errors.length === 0 && alone.warnings.length === 0) return [];
+    const file = this.app.vault.getAbstractFileByPath(filePath);
+    const before = file instanceof TFile ? await this.app.vault.read(file) : null;
+    const { errors, warnings } = judgeWrite(filePath, before, after);
+    if (errors.length) {
+      throw new Error(`Not written: ${filePath} would be left broken -- ${listIssues(errors)}.`);
+    }
+    return warnings;
+  }
+
+  /** `onCheck`, when given, turns on the structural check before writing text and
+   *  receives its warnings. */
   async writeFileContent(
     filePath: string,
     content: string | Buffer,
     preconditions?: WritePreconditions,
+    onCheck?: (warnings: string[]) => void,
   ): Promise<string> {
     this.assertContained(filePath);
     return this.withPathLocks([filePath], async () => {
@@ -1174,6 +1204,7 @@ export class VaultOperations {
         // folder already exists
       }
       if (typeof content === "string") {
+        if (onCheck) onCheck(await this.checkStructure(filePath, content));
         const existing = this.app.vault.getAbstractFileByPath(filePath);
         if (existing instanceof TFile) {
           await this.app.vault.modify(existing, content);
@@ -1198,6 +1229,7 @@ export class VaultOperations {
     filePath: string,
     content: string,
     preconditions?: WritePreconditions,
+    onCheck?: (warnings: string[]) => void,
   ): Promise<string> {
     this.assertContained(filePath);
     return this.withPathLocks([filePath], async () => {
@@ -1215,9 +1247,11 @@ export class VaultOperations {
           fileContents += "\n";
         }
         fileContents += content;
+        if (onCheck) onCheck(await this.checkStructure(filePath, fileContents));
         await this.app.vault.modify(file, fileContents);
         return versionOf(fileContents);
       }
+      if (onCheck) onCheck(await this.checkStructure(filePath, content));
       await this.app.vault.create(filePath, content);
       return versionOf(content);
     });
@@ -1469,6 +1503,57 @@ export class VaultOperations {
   }
 
   /**
+   * Replace an exact piece of a text file's content, for edits to files that have no
+   * structure to patch (drawio, canvas, code) or a change smaller than a block.
+   * `oldText` must occur exactly once unless `replaceAll`. Nothing is written when it
+   * does not, when the file is not UTF-8, or when the edit would break the file's
+   * structure (see {@link judgeWrite}).
+   */
+  async replaceInFile(
+    filePath: string,
+    oldText: string,
+    newText: string,
+    { replaceAll = false, preconditions }: { replaceAll?: boolean; preconditions?: WritePreconditions } = {},
+  ): Promise<{ version: string; replacements: number; warnings: string[] }> {
+    this.assertContained(filePath);
+    if (!oldText) throw new Error("oldText must not be empty.");
+    if (oldText === newText) throw new Error("oldText and newText are the same: nothing to change.");
+    return this.withPathLocks([filePath], async () => {
+      await this.enforcePreconditions(filePath, preconditions);
+      const file = this.app.vault.getAbstractFileByPath(filePath);
+      if (!(file instanceof TFile)) throw new FileNotFoundError(`File not found: ${filePath}`);
+      let content: string;
+      try {
+        // Decoded strictly: a lossy decode would corrupt every byte it could not read.
+        content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+          await this.app.vault.adapter.readBinary(filePath),
+        );
+      } catch (error) {
+        if (error instanceof TypeError) throw new Error(`${filePath} is not a UTF-8 text file.`);
+        throw error;
+      }
+      const parts = content.split(oldText);
+      const replacements = parts.length - 1;
+      if (replacements === 0) {
+        throw new Error(`oldText was not found in ${filePath}. It must match exactly, including whitespace and line breaks.`);
+      }
+      if (replacements > 1 && !replaceAll) {
+        throw new Error(
+          `oldText occurs ${replacements} times in ${filePath}. Include more surrounding text to make it unique, or pass replaceAll.`,
+        );
+      }
+      // join, not String.replace: "$&" in newText is text, not a pattern.
+      const updated = parts.join(newText);
+      const { errors, warnings } = judgeWrite(filePath, content, updated);
+      if (errors.length) {
+        throw new Error(`Not written: ${filePath} would be left broken -- ${listIssues(errors)}.`);
+      }
+      await this.app.vault.modify(file, updated);
+      return { version: versionOf(updated), replacements, warnings };
+    });
+  }
+
+  /**
    * Ranked full-text search (BM25F over title, aliases, headings, tags, frontmatter
    * description and body), tuned for Vietnamese: a word matches with or without its
    * diacritics, old and new tone placement ("hoá"/"hóa") are the same word, an exact
@@ -1495,11 +1580,11 @@ export class VaultOperations {
       mode,
     });
     const results: SearchResponseItem[] = [];
-    const readable = new Map(this.readableMarkdownFiles().map((file) => [file.path, file]));
+    const readable = new Map(this.searchableFiles().map((file) => [file.path, file]));
 
     for (const hit of hits) {
       const file = readable.get(hit.path);
-      const content = file instanceof TFile ? await this.app.vault.cachedRead(file) : "";
+      const content = file instanceof TFile ? await searchableText(this.app, file) : "";
       const basename = file instanceof TFile ? file.basename : hit.title;
 
       const contextMatches: SearchContext[] = [];
@@ -1621,7 +1706,7 @@ export class VaultOperations {
       const start = cache?.frontmatterPosition?.end?.offset ?? 0;
       const fm = (cache?.frontmatter ?? {}) as Record<string, unknown>;
       const desc = ["description", "summary", "tldr"].map((k) => fm[k]).filter((v) => typeof v === "string").join("\n");
-      body = `${desc}\n${(cache?.headings ?? []).map((h) => h.heading).join("\n")}\n${(await this.app.vault.cachedRead(file)).slice(start)}\n${body}`;
+      body = `${desc}\n${(cache?.headings ?? []).map((h) => h.heading).join("\n")}\n${(await searchableText(this.app, file)).slice(start)}\n${body}`;
       title = file.basename;
       out = new Set(Object.keys(this.app.metadataCache.resolvedLinks[file.path] ?? {}));
       inbound = new Set(this.getBacklinksIndex()[file.path] ?? []);

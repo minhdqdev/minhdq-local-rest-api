@@ -489,12 +489,14 @@ Three for finding the right note cheaply:
 
 - `note_find` — does a note called X already exist? Matches titles and aliases only (never body text), as `exact` (same accents, tone placement ignored), `folded` (same without diacritics), `contains` (every word of the name) or `similar` (most words shared), with descriptions. The dedupe step before creating a note.
 - `search_related` — notes related to a note (`path`) or a piece of `text`: picks the text's most distinctive words by tf-idf against the vault, ranks notes sharing them, and says whether each is already linked (`out`/`in`/`both`). Lexical, not semantic.
-- `search_simple` takes `mode` (`any` default, `all` = every word, `phrase` = words adjacent and in order within one field), `compact: true` (only `filename`, `score`, `description`, `coverage` per note), and `path` and `tags` filters; each content match carries the heading path it sits under.
+- `search_simple` takes `mode` (`any` default, `all` = every word, `phrase` = words adjacent and in order within one field), `compact: true` (only `filename`, `score`, `description`, `coverage` per note), and `path` and `tags` filters; each content match carries the heading path it sits under. Canvas and drawio files are searched too, by their labels (compressed drawio pages included); their match offsets point into the extracted labels, not the raw file.
 
 And for writing:
 
 - `vault_write` takes an optional `frontmatter` object, written as YAML before the body, so callers never hand-write quoting.
 - `vault_batch` — up to 50 `write` / `append` / `patch` operations in one call, in order, each with its own `ifMatch`; stops at the first failure unless `stopOnError: false`, and reports each operation's version or error. Not a transaction.
+- `vault_replace` — replace an exact piece of text in any text file (drawio, canvas, code, a note) without rewriting it; `oldText` must be unique unless `replaceAll`, and `ifMatch` is required.
+- `vault_replace`, `vault_write`, `vault_append` (and the last two inside `vault_batch`) refuse a write that would newly break a file: canvas JSON, ids, edge ends and node geometry; drawio XML, ids and `source`/`target`/`parent`; YAML in `.md` frontmatter and `.base`. A file that was already broken stays editable and gets a warning, as do overlapping canvas nodes.
 - `tag_list` takes `prefix`, `query` (ignoring case and diacritics), `minCount` and `limit`, and sorts by usage.
 
 All of these honour excluded paths and the configuration-directory guard. They are MCP-only; there is no REST route for them.

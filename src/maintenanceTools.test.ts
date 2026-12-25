@@ -16,18 +16,21 @@ function setup(fixtures: Fixture[]) {
     const t = new TFile();
     t.path = f.path;
     t.basename = f.path.split("/").pop().replace(/\.md$/, "");
+    t.extension = f.path.split(".").pop() ?? "";
     t.stat = { ctime: f.mtime ?? 0, mtime: f.mtime ?? 0, size: f.content.length };
     return t;
   });
   const contents = new Map(fixtures.map((f) => [f.path, f.content]));
   const meta = new Map(fixtures.map((f) => [f.path, f]));
   app.vault._files = files;
-  app.vault._markdownFiles = files;
+  app.vault._markdownFiles = files.filter((f) => f.extension === "md");
   app.vault.read = async (f: TFile) => contents.get(f.path) ?? "";
   app.vault.cachedRead = app.vault.read;
   app.vault.modify = async (f: TFile, c: string) => {
     contents.set(f.path, c);
   };
+  (app.vault.adapter as unknown as { readBinary: (p: string) => Promise<ArrayBuffer> }).readBinary = async (p) =>
+    new TextEncoder().encode(contents.get(p) ?? "").buffer;
   app.vault.getAbstractFileByPath = ((p: string) => files.find((f) => f.path === p) ?? null);
   app.metadataCache.getFileCache = ((f: TFile) => {
     const m = meta.get(f.path);
@@ -240,5 +243,68 @@ describe("lintVault on a single note", () => {
     expect(r.stubs.count).toBe(0);
     expect(r.duplicateTitles.items).toEqual([["new.md", "Resources/New.md"]]);
     expect(r.tagVariants.items).toEqual([{ AI: 1, ai: 1 }]);
+  });
+});
+
+describe("diagram search", () => {
+  const canvas = JSON.stringify({ nodes: [{ id: "a", type: "text", text: "Hàng đợi Kafka", color: "1" }], edges: [] });
+  const fixtures = [
+    { path: "Flow.canvas", content: canvas },
+    { path: "Arch.drawio", content: '<mxfile><diagram name="p"><mxCell value="Bộ cân bằng tải" style="rounded=1"/></diagram></mxfile>' },
+    { path: "Private/secret.drawio", content: '<mxCell value="Kafka"/>' },
+    { path: "note.md", content: "unrelated" },
+  ];
+
+  test("search finds canvas and drawio labels, with context from the extracted text", async () => {
+    const { ops } = setup(fixtures);
+    const kafka = await ops.simpleSearch("kafka");
+    expect(kafka.results.map((r) => r.filename)).toEqual(["Flow.canvas"]);
+    expect(kafka.results[0].matches[0].context).toBe("Hàng đợi Kafka");
+    expect((await ops.compactSearch("can bang tai")).results.map((r) => r.filename)).toEqual(["Arch.drawio"]);
+    expect((await ops.compactSearch("rounded nodes color")).results).toEqual([]);
+  });
+
+  test("note_find still answers for notes only", async () => {
+    const { ops } = setup(fixtures);
+    const [flow] = await ops.findNotes(["Flow.canvas"]);
+    expect(flow.matches).toEqual([]);
+  });
+});
+
+describe("replaceInFile", () => {
+  test("replaces a unique match literally and returns the new version", async () => {
+    const { ops, contents } = setup([{ path: "a.drawio", content: "\uFEFF<a v='1'/>\r\n<b/>" }]);
+    const r = await ops.replaceInFile("a.drawio", "v='1'", "v='$&'");
+    expect(r.replacements).toBe(1);
+    expect(contents.get("a.drawio")).toBe("\uFEFF<a v='$&'/>\r\n<b/>");
+  });
+
+  test("refuses a missing or ambiguous match unless replaceAll", async () => {
+    const { ops, contents } = setup([{ path: "a.txt", content: "x x" }]);
+    await expect(ops.replaceInFile("a.txt", "y", "z")).rejects.toThrow(/not found/);
+    await expect(ops.replaceInFile("a.txt", "x", "z")).rejects.toThrow(/occurs 2 times/);
+    expect(contents.get("a.txt")).toBe("x x");
+    expect((await ops.replaceInFile("a.txt", "x", "", { replaceAll: true })).replacements).toBe(2);
+    expect(contents.get("a.txt")).toBe(" ");
+  });
+
+  test("refuses to break a canvas, and excluded paths", async () => {
+    const { ops, contents } = setup([
+      { path: "c.canvas", content: '{"nodes":[]}' },
+      { path: "Private/p.md", content: "secret" },
+    ]);
+    await expect(ops.replaceInFile("c.canvas", "[]", "[")).rejects.toThrow(/would be left broken -- invalid JSON/);
+    expect(contents.get("c.canvas")).toBe('{"nodes":[]}');
+    await expect(ops.replaceInFile("Private/p.md", "secret", "x")).rejects.toThrow();
+  });
+
+  test("writeFileContent with a check refuses to break a file, and without one does not look", async () => {
+    const { ops, contents } = setup([{ path: "c.canvas", content: '{"nodes":[]}' }]);
+    const dangling = '{"nodes":[],"edges":[{"id":"e","fromNode":"a","toNode":"b"}]}';
+    await expect(ops.writeFileContent("c.canvas", dangling, undefined, () => {})).rejects.toThrow(/does not exist/);
+    await expect(ops.appendFileContent("c.canvas", "x", undefined, () => {})).rejects.toThrow(/invalid JSON/);
+    expect(contents.get("c.canvas")).toBe('{"nodes":[]}');
+    await ops.writeFileContent("c.canvas", dangling);
+    expect(contents.get("c.canvas")).toBe(dangling);
   });
 });

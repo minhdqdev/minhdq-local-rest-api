@@ -10,13 +10,14 @@
  * changes, so a file the API may not read is never in it.
  */
 import { TFile, getAllTags, type App } from "obsidian";
+import { DIAGRAM_EXTENSIONS, diagramText } from "./diagramText";
 import { SearchIndex, type NameMatch, type SearchDocument, type SearchHit, type SearchOptions } from "./engine";
 
 const MAX_BODY_CHARS = 200_000;
 const META_FIELDS = ["description", "summary", "tldr"];
 
 export interface VaultSearchPolicy {
-  /** Every markdown file the API may read right now. */
+  /** Every note and diagram the API may read right now. */
   readableFiles(): TFile[];
   /** Changes whenever the answer to {@link readableFiles} may change for a reason
    *  other than the vault itself changing. */
@@ -96,7 +97,7 @@ export class VaultSearch {
       this.stamps.clear();
       this.builtFor = key;
     }
-    const files = this.policy.readableFiles().filter((file) => file.extension === "md");
+    const files = this.policy.readableFiles();
     const seen = new Set<string>();
     let work = 0;
     for (const file of files) {
@@ -118,7 +119,7 @@ export class VaultSearch {
   }
 
   private async toDocument(file: TFile): Promise<SearchDocument> {
-    const content = await this.app.vault.cachedRead(file);
+    const content = await searchableText(this.app, file);
     const cache = this.app.metadataCache.getFileCache(file);
     const fm = (cache?.frontmatter ?? {}) as Record<string, unknown>;
     const bodyStart = cache?.frontmatterPosition?.end?.offset ?? 0;
@@ -135,6 +136,13 @@ export class VaultSearch {
       body: content.slice(bodyStart, bodyStart + MAX_BODY_CHARS),
     };
   }
+}
+
+/** What search matches against, and what its match offsets point into: a note's
+ *  text as it is, a diagram's labels. */
+export async function searchableText(app: App, file: TFile): Promise<string> {
+  const content = await app.vault.cachedRead(file);
+  return DIAGRAM_EXTENSIONS.has(file.extension) ? diagramText(file.extension, content) : content;
 }
 
 function aliasesOf(fm: Record<string, unknown>): string[] {

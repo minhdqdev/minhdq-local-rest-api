@@ -320,6 +320,8 @@ export class SearchIndex {
     const rank = { exact: 0, folded: 1, contains: 2, similar: 3 } as const;
     const out: Array<NameMatch & { sim: number }> = [];
     for (const doc of this.docs.values()) {
+      // Only notes answer "does a note called X exist?"; diagrams are indexed too.
+      if (!doc.path.toLowerCase().endsWith(".md")) continue;
       const names: Array<[string, string, "title" | "alias"]> = [
         [doc.titleAccent, doc.titleFold, "title"],
         ...doc.aliasAccent.map((a, i): [string, string, "alias"] => [a, doc.aliasFold[i], "alias"]),

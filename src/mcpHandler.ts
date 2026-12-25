@@ -355,6 +355,15 @@ export const SEARCH_SIMPLE_MAX_CONTEXT_LENGTH = 500;
 const VAULT_PATH_DESCRIPTION = "File path relative to vault root";
 const SOURCE_VAULT_PATH_DESCRIPTION = "Source file path relative to vault root";
 
+/** How the text-writing tools describe the check in ./validate. */
+const STRUCTURE_CHECK =
+  "A write that would newly break the file's structure is refused and nothing changes: canvas (JSON, unique ids, edges between existing nodes, node geometry), drawio (XML, unique ids, source/target/parent), .md frontmatter and .base (YAML). A file that was already broken can still be edited, with a warning. It checks structure only, not whether the content is right.";
+
+interface WriteResult {
+  version: string;
+  warnings?: string[];
+}
+
 /** The `ifMatch` argument shared by the whole-file write tools: REST's If-Match. */
 const IF_MATCH_FIELD = z
   .string()
@@ -768,7 +777,7 @@ export class McpHandler {
   /** vault_write and vault_batch's write op: full content, or a frontmatter object plus a body. */
   private async writeNote({
     path, content, frontmatter, ifMatch, ifNoneMatch,
-  }: { path: string; content: string; frontmatter?: Record<string, unknown>; ifMatch?: string; ifNoneMatch?: "*" }): Promise<string> {
+  }: { path: string; content: string; frontmatter?: Record<string, unknown>; ifMatch?: string; ifNoneMatch?: "*" }): Promise<WriteResult> {
     let full = content;
     if (frontmatter !== undefined) {
       if (/^---\r?\n/.test(content)) {
@@ -778,14 +787,22 @@ export class McpHandler {
       full = `---\n${yaml}\n---\n${content.startsWith("\n") ? "" : "\n"}${content}`;
     }
     assertTextWrite(path, full);
-    return this.ops.writeFileContent(this.vaultPath(path), full, this.preconditions(ifMatch, ifNoneMatch));
+    let warnings: string[] = [];
+    const version = await this.ops.writeFileContent(
+      this.vaultPath(path), full, this.preconditions(ifMatch, ifNoneMatch), (found) => (warnings = found),
+    );
+    return { version, ...(warnings.length ? { warnings } : {}) };
   }
 
   private async appendNote({
     path, content, ifMatch, ifNoneMatch,
-  }: { path: string; content: string; ifMatch?: string; ifNoneMatch?: "*" }): Promise<string> {
+  }: { path: string; content: string; ifMatch?: string; ifNoneMatch?: "*" }): Promise<WriteResult> {
     assertTextWrite(path, content);
-    return this.ops.appendFileContent(this.vaultPath(path), content, this.preconditions(ifMatch, ifNoneMatch));
+    let warnings: string[] = [];
+    const version = await this.ops.appendFileContent(
+      this.vaultPath(path), content, this.preconditions(ifMatch, ifNoneMatch), (found) => (warnings = found),
+    );
+    return { version, ...(warnings.length ? { warnings } : {}) };
   }
 
   /** vault_patch and vault_batch's patch op. */
@@ -1614,7 +1631,7 @@ export class McpHandler {
 
     this.tool(
       "vault_write",
-      dedent`Create or overwrite a vault file with the given content. Text only: a path whose extension names an image, audio, video, font, PDF or archive type is refused, as is content containing a NUL byte, because writing text there would corrupt the file -- upload those bytes with vault_get_upload_url, or PUT /vault/<path> over the REST API. Creates any missing parent directories automatically. Overwrites without warning if the file already exists, unless you pass ifMatch (overwrite only the version you read) or ifNoneMatch '*' (create only). To give a new note frontmatter, pass it as the frontmatter object and only the body as content -- it is written as YAML for you, so quoting and escaping are never your problem. Returns the written file's new version token.`,
+      dedent`Create or overwrite a vault file with the given content. Text only: a path whose extension names an image, audio, video, font, PDF or archive type is refused, as is content containing a NUL byte, because writing text there would corrupt the file -- upload those bytes with vault_get_upload_url, or PUT /vault/<path> over the REST API. Creates any missing parent directories automatically. Overwrites without warning if the file already exists, unless you pass ifMatch (overwrite only the version you read) or ifNoneMatch '*' (create only). To give a new note frontmatter, pass it as the frontmatter object and only the body as content -- it is written as YAML for you, so quoting and escaping are never your problem. Returns the written file's new version token. ${STRUCTURE_CHECK}`,
       {
         path: z.string().describe(VAULT_PATH_DESCRIPTION),
         content: z.string().describe("Full file content (markdown text), or only the body when frontmatter is given"),
@@ -1632,7 +1649,7 @@ export class McpHandler {
         frontmatter?: Record<string, unknown>;
         ifMatch?: string;
         ifNoneMatch?: "*";
-      }) => this.text({ message: "OK", version: await this.writeNote(args) }),
+      }) => this.text({ message: "OK", ...(await this.writeNote(args)) }),
     );
 
     this.tool(
@@ -1705,7 +1722,7 @@ export class McpHandler {
 
     this.tool(
       "vault_append",
-      dedent`Append content to the end of a vault file. Creates the file if it does not already exist. Text only, on the same terms as vault_write: a path whose extension names a binary type is refused, as is content containing a NUL byte. ifMatch and ifNoneMatch make the append conditional, as for vault_write. Returns the file's new version token.`,
+      dedent`Append content to the end of a vault file. Creates the file if it does not already exist. Text only, on the same terms as vault_write: a path whose extension names a binary type is refused, as is content containing a NUL byte. ifMatch and ifNoneMatch make the append conditional, as for vault_write. Returns the file's new version token. ${STRUCTURE_CHECK}`,
       {
         path: z.string().describe(VAULT_PATH_DESCRIPTION),
         content: z.string().describe("Content to append"),
@@ -1714,7 +1731,7 @@ export class McpHandler {
       },
       { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       async (args: { path: string; content: string; ifMatch?: string; ifNoneMatch?: "*" }) =>
-        this.text({ message: "OK", version: await this.appendNote(args) }),
+        this.text({ message: "OK", ...(await this.appendNote(args)) }),
     );
 
     this.tool(
@@ -1745,6 +1762,31 @@ export class McpHandler {
         return warnings.length > 0
           ? this.text({ message: "OK", version, warnings })
           : this.text({ message: "OK", version });
+      },
+    );
+
+    this.tool(
+      "vault_replace",
+      dedent`Replace an exact piece of text in a vault text file without rewriting the rest: for drawio, canvas, code and any other text file, or a change inside a line. oldText is matched literally (whitespace and line breaks included) against the file as stored -- read the file first and copy from it -- and must occur exactly once unless replaceAll is true. Text in a drawio or canvas file is escaped as XML or JSON there, so match and write it escaped; a drawio page saved compressed cannot be edited this way. An empty newText deletes oldText. ifMatch is required: read the file and pass its version. ${STRUCTURE_CHECK} Returns the new version token and how many occurrences were replaced.`,
+      {
+        path: z.string().describe(VAULT_PATH_DESCRIPTION),
+        oldText: z.string().min(1).describe("The exact text to replace"),
+        newText: z.string().describe("The text to put in its place"),
+        replaceAll: z.boolean().optional().describe("Replace every occurrence (default false: oldText must be unique)"),
+        ifMatch: z
+          .string()
+          .describe("The version token from vault_read's or vault_get_document_map's 'version', or from a previous write. The call fails if the file has changed since."),
+      },
+      { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      async ({ path, oldText, newText, replaceAll, ifMatch }: { path: string; oldText: string; newText: string; replaceAll?: boolean; ifMatch: string }) => {
+        assertTextWrite(path, newText);
+        // '*' would only say the file exists, which guards against nothing here.
+        if (!ifMatch || ifMatch.trim() === "*") throw new Error("ifMatch must be the version token from reading the file.");
+        const { warnings, ...result } = await this.ops.replaceInFile(this.vaultPath(path), oldText, newText, {
+          replaceAll,
+          preconditions: this.preconditions(ifMatch),
+        });
+        return this.text({ message: "OK", ...result, ...(warnings.length ? { warnings } : {}) });
       },
     );
 
@@ -1804,10 +1846,10 @@ export class McpHandler {
             } else {
               if (o.content === undefined) throw new Error(`${o.op} needs content`);
               const args = { path: o.path, content: o.content, ifMatch: o.ifMatch, ifNoneMatch: o.ifNoneMatch };
-              const version = o.op === "write"
+              const written = o.op === "write"
                 ? await this.writeNote({ ...args, frontmatter: o.frontmatter })
                 : await this.appendNote(args);
-              results.push({ index, op: o.op, path: o.path, status: "ok", version });
+              results.push({ index, op: o.op, path: o.path, status: "ok", ...written });
             }
           } catch (error) {
             failed = true;
@@ -2049,7 +2091,7 @@ export class McpHandler {
 
     this.tool(
       "search_simple",
-      dedent`Ranked full-text search over the vault (BM25 over note name, aliases, headings, tags, frontmatter description/summary and body; the note name weighs most). Works for Vietnamese as well as English: words match whole and case-insensitively, with or without diacritics ("san pham" finds "sản phẩm"), old and new tone placement are the same word ("hoá" = "hóa"), and exact-accent and whole-phrase matches rank above loose ones; a note matching only some of the query's words ranks lower. Returns an array of {filename, score, matches, totalMatches} objects sorted by score, highest first. Each match includes the matched text and surrounding context characters (controlled by contextLength); a file's matches come best first (whole phrases, then exact-accent words, then the rest), and a content match carries the heading path it sits under. Narrow with path (a folder) and tags. mode 'all' keeps only notes containing every word; 'phrase' only notes where the words appear together, in order, in one field -- use it to check whether a note on "HY-World 2.0" exists without "Software 2.0" crowding in (or use note_find, which matches names only). compact: true drops the match context and returns {filename, score, description, coverage} per note -- the cheap way to pick notes. Results are limited to the ${SEARCH_SIMPLE_DEFAULT_MAX_RESULTS} highest-scoring files and the best ${SEARCH_SIMPLE_DEFAULT_MAX_MATCHES_PER_FILE} matches in each unless maxResults or maxMatchesPerFile say otherwise; each file's totalMatches gives how many matches it had in all, and a second text block says how much was left out whenever anything was.`,
+      dedent`Ranked full-text search over the vault (BM25 over note name, aliases, headings, tags, frontmatter description/summary and body; the note name weighs most). Canvas and drawio diagrams are searched too, by the labels in them; their match offsets and context refer to that extracted text, not the file's JSON or XML. Works for Vietnamese as well as English: words match whole and case-insensitively, with or without diacritics ("san pham" finds "sản phẩm"), old and new tone placement are the same word ("hoá" = "hóa"), and exact-accent and whole-phrase matches rank above loose ones; a note matching only some of the query's words ranks lower. Returns an array of {filename, score, matches, totalMatches} objects sorted by score, highest first. Each match includes the matched text and surrounding context characters (controlled by contextLength); a file's matches come best first (whole phrases, then exact-accent words, then the rest), and a content match carries the heading path it sits under. Narrow with path (a folder) and tags. mode 'all' keeps only notes containing every word; 'phrase' only notes where the words appear together, in order, in one field -- use it to check whether a note on "HY-World 2.0" exists without "Software 2.0" crowding in (or use note_find, which matches names only). compact: true drops the match context and returns {filename, score, description, coverage} per note -- the cheap way to pick notes. Results are limited to the ${SEARCH_SIMPLE_DEFAULT_MAX_RESULTS} highest-scoring files and the best ${SEARCH_SIMPLE_DEFAULT_MAX_MATCHES_PER_FILE} matches in each unless maxResults or maxMatchesPerFile say otherwise; each file's totalMatches gives how many matches it had in all, and a second text block says how much was left out whenever anything was.`,
       {
         query: z.string().describe("Search query string"),
         path: z.string().optional().describe("Only notes under this folder, e.g. \"Resources/\" (compared ignoring case and diacritics)"),

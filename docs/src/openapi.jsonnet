@@ -726,7 +726,7 @@ std.manifestYamlDoc(
             {
               name: 'query',
               'in': 'query',
-              description: 'Your search query, in any language. Ranked with BM25 over the note\'s name, aliases, headings, tags, frontmatter `description`/`summary` and body, with the name weighted most. Words match whole, case-insensitively and with or without diacritics (\"san pham\" finds \"sản phẩm\"; old and new Vietnamese tone placement, \"hoá\"/\"hóa\", are the same word); exact-accent and whole-phrase matches rank higher, and a note matching only some of the words ranks lower. Files under an excluded path are never returned.',
+              description: 'Your search query, in any language. Ranked with BM25 over the note\'s name, aliases, headings, tags, frontmatter `description`/`summary` and body, with the name weighted most. Words match whole, case-insensitively and with or without diacritics (\"san pham\" finds \"sản phẩm\"; old and new Vietnamese tone placement, \"hoá\"/\"hóa\", are the same word); exact-accent and whole-phrase matches rank higher, and a note matching only some of the words ranks lower. Files under an excluded path are never returned. Canvas and drawio diagrams are searched too, by the labels in them; their match offsets and context refer to that extracted text, not the file\'s JSON or XML.',
               required: true,
               schema: {
                 type: 'string',

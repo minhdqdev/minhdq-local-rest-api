@@ -307,8 +307,8 @@ describe("McpHandler", () => {
 
   // ---- tool registration --------------------------------------------------
 
-  test("registers all 29 tools (the two signed-URL tools are there because that setting is on by default)", () => {
-    expect(registerTool).toHaveBeenCalledTimes(29);
+  test("registers all 30 tools (the two signed-URL tools are there because that setting is on by default)", () => {
+    expect(registerTool).toHaveBeenCalledTimes(30);
     const names = registerTool.mock.calls.map((c: unknown[]) => c[0]);
     expect(names).toEqual(
       expect.arrayContaining([
@@ -325,6 +325,7 @@ describe("McpHandler", () => {
         "note_find",
         "search_related",
         "vault_batch",
+        "vault_replace",
         "vault_read",
         "vault_read_binary",
         "vault_write",
@@ -732,7 +733,7 @@ describe("McpHandler", () => {
   test("vault_write calls writeFileContent and returns OK", async () => {
     const cb = getToolCallback("vault_write");
     const result = await cb({ path: "out.md", content: "hello" });
-    expect(ops.writeFileContent).toHaveBeenCalledWith("out.md", "hello", undefined);
+    expect(ops.writeFileContent).toHaveBeenCalledWith("out.md", "hello", undefined, expect.any(Function));
     expect(parseText(result).message).toBe("OK");
   });
 
@@ -764,7 +765,7 @@ describe("McpHandler", () => {
     expect(body).toMatchObject({ ok: 1, failed: 1, skipped: 1 });
     expect(body.results.map((r: { status: string }) => r.status)).toEqual(["ok", "error", "skipped"]);
     expect(body.results[1].error).toMatch(/target not found/);
-    expect(ops.appendFileContent).not.toHaveBeenCalledWith("log.md", expect.anything(), expect.anything());
+    expect(ops.appendFileContent).not.toHaveBeenCalledWith("log.md", expect.anything(), expect.anything(), expect.any(Function));
   });
 
   test("tag_list filters by prefix, query and minCount and sorts by count", async () => {
@@ -793,7 +794,7 @@ describe("McpHandler", () => {
       expect(ops.writeFileContent).toHaveBeenCalledWith("out.md", "hello", {
         ifMatch: TOKEN,
         ifNoneMatch: "*",
-      });
+      }, expect.any(Function));
       expect(parseText(result)).toEqual({ message: "OK", version: "d4e5f6" });
     });
 
@@ -801,13 +802,13 @@ describe("McpHandler", () => {
       "vault_write accepts ifMatch %s quoted or bare",
       async (ifMatch) => {
         await getToolCallback("vault_write")({ path: "out.md", content: "x", ifMatch });
-        expect(ops.writeFileContent).toHaveBeenCalledWith("out.md", "x", { ifMatch: TOKEN });
+        expect(ops.writeFileContent).toHaveBeenCalledWith("out.md", "x", { ifMatch: TOKEN }, expect.any(Function));
       },
     );
 
     test("vault_write accepts ifMatch '*'", async () => {
       await getToolCallback("vault_write")({ path: "out.md", content: "x", ifMatch: "*" });
-      expect(ops.writeFileContent).toHaveBeenCalledWith("out.md", "x", { ifMatch: "*" });
+      expect(ops.writeFileContent).toHaveBeenCalledWith("out.md", "x", { ifMatch: "*" }, expect.any(Function));
     });
 
     test("a malformed ifMatch is refused before anything is written", async () => {
@@ -824,7 +825,7 @@ describe("McpHandler", () => {
         content: "more",
         ifMatch: "a1b2c3",
       });
-      expect(ops.appendFileContent).toHaveBeenCalledWith("out.md", "more", { ifMatch: TOKEN });
+      expect(ops.appendFileContent).toHaveBeenCalledWith("out.md", "more", { ifMatch: TOKEN }, expect.any(Function));
       expect(parseText(result).version).toBe("d4e5f6");
     });
 
@@ -945,12 +946,12 @@ describe("McpHandler", () => {
       build(UNSIGNED);
       expect(registeredNames()).not.toContain("vault_get_download_url");
       expect(registeredNames()).not.toContain("vault_get_upload_url");
-      expect(registerTool).toHaveBeenCalledTimes(27);
+      expect(registerTool).toHaveBeenCalledTimes(28);
       build();
       expect(registeredNames()).toEqual(
         expect.arrayContaining(["vault_get_download_url", "vault_get_upload_url"]),
       );
-      expect(registerTool).toHaveBeenCalledTimes(29);
+      expect(registerTool).toHaveBeenCalledTimes(30);
     });
 
     test("setSignedUrlsEnabled adds and removes the tools without rebuilding the handler", () => {
@@ -1672,7 +1673,7 @@ describe("McpHandler", () => {
   test("vault_append calls appendFileContent and returns OK", async () => {
     const cb = getToolCallback("vault_append");
     const result = await cb({ path: "out.md", content: "\nmore" });
-    expect(ops.appendFileContent).toHaveBeenCalledWith("out.md", "\nmore", undefined);
+    expect(ops.appendFileContent).toHaveBeenCalledWith("out.md", "\nmore", undefined, expect.any(Function));
     expect(parseText(result).message).toBe("OK");
   });
 
@@ -2552,8 +2553,8 @@ describe("McpHandler", () => {
 
       const first = await send(1);
       const second = await send(2);
-      expect(first.body.result.tools).toHaveLength(29);
-      expect(second.body.result.tools).toHaveLength(29);
+      expect(first.body.result.tools).toHaveLength(30);
+      expect(second.body.result.tools).toHaveLength(30);
       expect(first.headers["mcp-session-id"]).toBeUndefined();
       expect(second.headers["mcp-session-id"]).toBeUndefined();
     });
@@ -2715,7 +2716,7 @@ describe("McpHandler", () => {
         .send(sessionlessRequest(1, "tools/list"))
         .expect(200);
 
-      expect(res.body.result.tools).toHaveLength(29);
+      expect(res.body.result.tools).toHaveLength(30);
       expect(res.headers["mcp-session-id"]).toBeUndefined();
     });
 
@@ -2843,7 +2844,7 @@ describe("McpHandler", () => {
         .expect(200);
 
       const message = sseResult(res.text);
-      expect(message.result.tools).toHaveLength(29);
+      expect(message.result.tools).toHaveLength(30);
       const vaultList = (message.result.tools as { name: string; inputSchema: unknown }[]).find(
         (t) => t.name === "vault_list",
       );
